@@ -70,6 +70,28 @@ public sealed class Scenario
     public int GatheringTerminals => Pads + Junctions + Sites;
     public int FullMask => (1 << Pads) - 1;
 
+    /// <summary>
+    /// A part of the field as a scenario of its own: the given pads, some junction points and the
+    /// receiving points, which may be any terminals. <paramref name="map"/> gives the original
+    /// terminal of every terminal of the part.
+    /// </summary>
+    public Scenario Restrict(int[] pads, int[] junctions, int[] roots, out int[] map)
+    {
+        var kept = map = [.. pads, .. junctions, .. roots];
+        int siteStart = pads.Length + junctions.Length;
+        var terminals = kept.Select((t, i) => Terminals[t] with
+        {
+            Index = i,
+            Kind = i < pads.Length ? TerminalKind.Pad : i < siteStart ? TerminalKind.Junction : TerminalKind.Site
+        }).ToArray();
+        return new Scenario
+        {
+            Settings = Settings, Terminals = terminals, Pads = pads.Length, Junctions = junctions.Length, Sites = roots.Length, Ties = 0,
+            Months = Months, Pad = pads.Select(p => Pad[p]).ToArray(), Site = roots.Select(_ => new SiteData(0)).ToArray(), Tie = [],
+            Pipes = Pipes, Plants = Plants, Terrain = Terrain, Pairs = Pairs.Select(kept)
+        };
+    }
+
     public Terminal SiteTerminal(int site) => Terminals[SiteStart + site];
     public Terminal TieTerminal(int tie) => Terminals[TieStart + tie];
 }

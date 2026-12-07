@@ -1,9 +1,10 @@
 namespace TopologyPrototype;
 
 /// <summary>
-/// Gathering network of one plant. A node stands at a terminal (pad or junction);
-/// <see cref="Parent"/> is the node that receives its flow, −1 for the plant itself.
-/// <see cref="Pipe"/> optionally names the catalogue pipe of the edge to the parent.
+/// Gathering network of one or several plants. A node stands at a terminal (pad or junction).
+/// <see cref="Parent"/> is the node that receives its flow; a negative value −1−k means the
+/// plant number k itself. <see cref="Pipe"/> optionally names the catalogue pipe of the edge
+/// to the parent.
 /// </summary>
 public sealed class GatherTree
 {
@@ -55,7 +56,7 @@ public sealed class GatherTree
         {
             if (!alive[i]) continue;
             terminals[index[i]] = Terminal[i];
-            parents[index[i]] = parent[i] < 0 ? -1 : index[parent[i]];
+            parents[index[i]] = parent[i] < 0 ? parent[i] : index[parent[i]];
         }
         return new GatherTree(terminals, parents);
     }
@@ -66,19 +67,38 @@ public sealed class GatherTree
         var children = Children(out var roots);
         string Write(int node) =>
             Terminal[node] + (children[node].Count == 0 ? "" : "(" + string.Join(",", children[node].Select(Write).Order(StringComparer.Ordinal)) + ")");
-        return string.Join(",", roots.Select(Write).Order(StringComparer.Ordinal));
+        return string.Join(",", roots.Select(r => (Parent[r] == -1 ? "" : -1 - Parent[r] + ":") + Write(r)).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>Pads served by each plant, from the pad masks of the nodes.</summary>
+    public int[] PlantMasks(int[] masks, int plants)
+    {
+        var result = new int[plants];
+        for (int i = 0; i < Count; i++) if (Parent[i] < 0) result[-1 - Parent[i]] |= masks[i];
+        return result;
     }
 
     public static GatherTree Star(Scenario scenario) =>
         new(Enumerable.Range(0, scenario.Pads).ToArray(), Enumerable.Repeat(-1, scenario.Pads).ToArray());
 
+    /// <summary>Every pad goes straight to the plant with the cheapest route.</summary>
+    public static GatherTree Star(Scenario scenario, int[] sites)
+    {
+        double Weight(int pad, int k) =>
+            scenario.Pairs.Works(pad, scenario.SiteStart + sites[k]) + scenario.Settings.ReferenceRate * scenario.Pairs.Metres(pad, scenario.SiteStart + sites[k]);
+        return new(Enumerable.Range(0, scenario.Pads).ToArray(),
+            Enumerable.Range(0, scenario.Pads).Select(pad => -1 - Enumerable.Range(0, sites.Length).MinBy(k => Weight(pad, k))).ToArray());
+    }
+
+    public static GatherTree Prim(Scenario scenario, GroupTable groups, int site) => Prim(scenario, groups, [site]);
+
     /// <summary>
-    /// Minimum spanning tree over the pads and the site, the common quick start:
+    /// Minimum spanning forest over the pads and the plant sites, the common quick start:
     /// edge weight is the civil works plus the pipe a single pad would need.
     /// </summary>
-    public static GatherTree Prim(Scenario scenario, GroupTable groups, int site)
+    public static GatherTree Prim(Scenario scenario, GroupTable groups, int[] sites)
     {
-        int pads = scenario.Pads, root = scenario.SiteStart + site;
+        int pads = scenario.Pads;
         var parent = new int[pads];
         var done = new bool[pads];
         var best = new double[pads];
@@ -89,7 +109,15 @@ public sealed class GatherTree
             if (double.IsInfinity(rate)) rate = scenario.Pipes[^1].PricePerM;
             return scenario.Pairs.Works(pad, to) + rate * length;
         }
-        for (int i = 0; i < pads; i++) { parent[i] = -1; best[i] = Weight(i, root); }
+        for (int i = 0; i < pads; i++)
+        {
+            best[i] = double.PositiveInfinity;
+            for (int k = 0; k < sites.Length; k++)
+            {
+                double weight = Weight(i, scenario.SiteStart + sites[k]);
+                if (weight < best[i]) { best[i] = weight; parent[i] = -1 - k; }
+            }
+        }
         for (int round = 0; round < pads; round++)
         {
             int pick = -1;

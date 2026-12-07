@@ -6,7 +6,14 @@ namespace TopologyPrototype;
 /// <summary>Map of the field with the chosen network, as a standalone SVG file.</summary>
 public static class SvgReport
 {
-    public static string Render(Scenario scenario, SiteOutcome outcome)
+    public static string Render(Scenario scenario, SiteOutcome outcome) => Render(scenario,
+        outcome.Search is { Evaluation.Feasible: true } search ? search.Tree : null, outcome.Search?.Evaluation.Pipes,
+        [outcome.Site], [outcome.Outlet]);
+
+    public static string Render(Scenario scenario, FieldSolution solution) => Render(scenario,
+        solution.Tree, solution.Evaluation.Pipes, solution.Sites, solution.Plants.Select(p => p.Outlet).ToArray());
+
+    static string Render(Scenario scenario, GatherTree? tree, int[]? pipes, int[] sites, OutletOption?[] outlets)
     {
         var terrain = scenario.Terrain ?? throw new InvalidOperationException("Сценарий без рельефа нельзя нарисовать.");
         const double scale = 8;
@@ -48,21 +55,21 @@ public static class SvgReport
         }
 
         text.AppendLine("<g class=\"map\">");
-        int root = scenario.SiteStart + outcome.Site;
-        if (outcome.Search is { Evaluation.Feasible: true } search)
+        var roots = sites.Select(site => scenario.SiteStart + site).ToArray();
+        if (tree != null && pipes != null)
         {
-            var tree = search.Tree;
             for (int i = 0; i < tree.Count; i++)
             {
-                int to = tree.Parent[i] < 0 ? root : tree.Terminal[tree.Parent[i]];
-                double diameter = scenario.Pipes[search.Evaluation.Pipes[i]].InnerDiameterM;
+                int to = tree.Parent[i] < 0 ? roots[-1 - tree.Parent[i]] : tree.Terminal[tree.Parent[i]];
+                double diameter = scenario.Pipes[pipes[i]].InnerDiameterM;
                 text.AppendLine($"<path d=\"{Path(tree.Terminal[i], to)}\" fill=\"none\" stroke=\"#c0392b\" stroke-width=\"{N(1.2 + diameter * 18)}\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>");
             }
         }
-        if (outcome.Outlet is { } outlet)
-            text.AppendLine($"<path d=\"{Path(root, scenario.TieStart + outlet.Tie)}\" fill=\"none\" stroke=\"#1f3a93\" stroke-width=\"{N(1.2 + scenario.Pipes[outlet.Pipe].InnerDiameterM * 18)}\" stroke-dasharray=\"9 5\"/>");
+        for (int k = 0; k < roots.Length; k++)
+            if (outlets[k] is { } outlet)
+                text.AppendLine($"<path d=\"{Path(roots[k], scenario.TieStart + outlet.Tie)}\" fill=\"none\" stroke=\"#1f3a93\" stroke-width=\"{N(1.2 + scenario.Pipes[outlet.Pipe].InnerDiameterM * 18)}\" stroke-dasharray=\"9 5\"/>");
 
-        var used = outcome.Search?.Tree.Terminal.ToHashSet() ?? [];
+        var used = tree?.Terminal.ToHashSet() ?? [];
         foreach (var t in scenario.Terminals)
         {
             double x = t.X / terrain.Cell * scale, y = t.Y / terrain.Cell * scale;
@@ -77,12 +84,12 @@ public static class SvgReport
                     text.AppendLine($"<circle cx=\"{N(x)}\" cy=\"{N(y)}\" r=\"6\" fill=\"#1b1b1b\"/><text x=\"{N(x + 9)}\" y=\"{N(y + 5)}\" font-weight=\"bold\">{t.Name}</text>");
                     break;
                 case TerminalKind.Site:
-                    bool chosen = t.Index == root;
+                    bool chosen = roots.Contains(t.Index);
                     text.AppendLine($"<rect x=\"{N(x - (chosen ? 9 : 5))}\" y=\"{N(y - (chosen ? 9 : 5))}\" width=\"{(chosen ? 18 : 10)}\" height=\"{(chosen ? 18 : 10)}\" fill=\"{(chosen ? "#e67e22" : "#ffffff")}\" stroke=\"#a04000\" stroke-width=\"{(chosen ? 2.5 : 1.2)}\"/>");
                     if (chosen) text.AppendLine($"<text x=\"{N(x + 14)}\" y=\"{N(y - 12)}\" font-weight=\"bold\" fill=\"#a04000\">БУОС ({t.Name})</text>");
                     break;
                 case TerminalKind.Tie:
-                    bool taken = outcome.Outlet?.Tie == t.Index - scenario.TieStart;
+                    bool taken = outlets.Any(o => o?.Tie == t.Index - scenario.TieStart);
                     text.AppendLine($"<path d=\"M{N(x)} {N(y - 9)} L{N(x + 8)} {N(y + 6)} L{N(x - 8)} {N(y + 6)} Z\" fill=\"{(taken ? "#1f3a93" : "#ffffff")}\" stroke=\"#1f3a93\" stroke-width=\"2\"/><text x=\"{N(Math.Min(x + 11, side - 40))}\" y=\"{N(y + 20)}\" fill=\"#1f3a93\">{t.Name}</text>");
                     break;
             }

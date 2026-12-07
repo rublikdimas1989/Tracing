@@ -172,34 +172,45 @@ public sealed class PlacementSolver(Scenario scenario, SolverOptions? options = 
         };
     }
 
-    /// <summary>Cheapest oil line to the tie-in that the plant pump can feed in every month.</summary>
-    public static OutletOption Outlet(Scenario scenario, int site, int tie)
+    /// <summary>
+    /// Cheapest oil line to the tie-in that the plant pump can feed in every month.
+    /// <paramref name="oil"/> is the monthly oil rate of the plant; the whole field when omitted.
+    /// </summary>
+    public static OutletOption Outlet(Scenario scenario, int site, int tie, double[]? oil = null)
     {
         var s = scenario.Settings;
         int from = scenario.SiteStart + site, to = scenario.TieStart + tie;
         var data = scenario.Tie[tie];
         double length = scenario.Pairs.Metres(from, to), works = scenario.Pairs.Works(from, to);
-        var oil = Enumerable.Range(0, scenario.Months).Select(m => scenario.Pad.Sum(p => p.Oil[m])).ToArray();
-        if (data.OilLimit is { } limit && oil.Max() > limit)
-            return new(tie, -1, length, double.PositiveInfinity, $"приём до {limit:0} м³/сут, пик нефти {oil.Max():0}");
+        oil ??= Enumerable.Range(0, scenario.Months).Select(m => scenario.Pad.Sum(p => p.Oil[m])).ToArray();
+        double peak = oil.Max();
+        if (data.OilLimit is { } limit && peak > limit)
+            return new(tie, -1, length, double.PositiveInfinity, $"приём до {limit:0} м³/сут, пик нефти {peak:0}");
         var profile = scenario.Pairs.Profile(from, to);
         double tieHead = data.PressurePa + s.HeadPerMetre * scenario.Terminals[to].Z;
+        // Only the points that are the highest so far, seen from the tie-in, can have the lowest pressure.
+        var crests = new List<(double Reach, double Lift)>();
+        double top = double.NegativeInfinity;
+        for (int i = profile.Distance.Length - 1; i >= 0; i--)
+        {
+            if (profile.Height[i] <= top) continue;
+            top = profile.Height[i];
+            crests.Add((length - profile.Distance[i], s.HeadPerMetre * top));
+        }
+        double startLift = s.HeadPerMetre * profile.Height[0];
         string refusal = "нет трубы по скорости";
         for (int d = 0; d < scenario.Pipes.Length; d++)
         {
             double diameter = scenario.Pipes[d].InnerDiameterM;
-            if (Hydraulics.Velocity(oil.Max(), diameter) > s.MaxVelocity) continue;
+            if (Hydraulics.Velocity(peak, diameter) > s.MaxVelocity) continue;
             bool ok = true;
             foreach (double q in oil)
             {
                 if (q <= 0) continue;
                 double gradient = Hydraulics.Gradient(q, diameter, s);
-                for (int i = 0; i < profile.Distance.Length && ok; i++)
-                {
-                    double pressure = tieHead + gradient * (length - profile.Distance[i]) - s.HeadPerMetre * profile.Height[i];
-                    if (i == 0 && pressure > s.PumpMaxPa) { ok = false; refusal = "не хватает напора насосов"; }
-                    else if (pressure < s.MinProfilePa) { ok = false; refusal = "давление по профилю ниже минимума"; }
-                }
+                if (tieHead + gradient * length - startLift > s.PumpMaxPa) { ok = false; refusal = "не хватает напора насосов"; break; }
+                foreach (var (reach, lift) in crests)
+                    if (tieHead + gradient * reach - lift < s.MinProfilePa) { ok = false; refusal = "давление по профилю ниже минимума"; break; }
                 if (!ok) break;
             }
             if (ok) return new(tie, d, length, works + scenario.Pipes[d].PricePerM * length, null);

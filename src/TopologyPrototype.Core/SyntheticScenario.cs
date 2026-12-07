@@ -1,8 +1,12 @@
 namespace TopologyPrototype;
 
 /// <summary>Size of the test field. Pad pressure limits are drawn between the two supply values, MPa.</summary>
+/// <param name="AreaKm">Side of the square field, km.</param>
+/// <param name="CentroidSite">
+/// Adds one more candidate site, named ЦМ, at the centre of mass of the pads weighted by their peak rates.
+/// </param>
 public sealed record ScenarioSize(int Pads = 10, int Junctions = 30, int Sites = 20, int Ties = 5, int Months = 36,
-    double SupplyLowMPa = 2.0, double SupplyHighMPa = 4.0);
+    double SupplyLowMPa = 2.0, double SupplyHighMPa = 4.0, double AreaKm = 12, bool CentroidSite = false);
 
 /// <summary>Reproducible test field: terrain with a river and swamps, pads with declining production, candidate nodes, plant sites and tie-ins.</summary>
 public static class SyntheticScenario
@@ -11,21 +15,22 @@ public static class SyntheticScenario
     {
         size ??= new();
         settings ??= new();
-        if (size.Pads is < 2 or > 12) throw new ArgumentException("Число КП должно быть от 2 до 12.");
+        if (size.Pads is < 2 or > 30) throw new ArgumentException("Число КП должно быть от 2 до 30.");
         var random = new Random(seed);
         double Range(double low, double high) => low + (high - low) * random.NextDouble();
 
-        const int width = 121, height = 121;
         const double cell = 100;
+        int width = (int)Math.Round(size.AreaKm * 1000 / cell) + 1, height = width;
+        double scale = (width - 1) / 120.0;
         var factor = new double[width * height];
         var elevation = new double[width * height];
         Array.Fill(factor, 1.0);
 
-        var hills = Enumerable.Range(0, 6).Select(_ => (X: Range(0, width), Y: Range(0, height),
+        var hills = Enumerable.Range(0, (int)Math.Round(6 * scale * scale)).Select(_ => (X: Range(0, width), Y: Range(0, height),
             Sigma: Range(15, 40), Amplitude: Range(-22, 22))).ToArray();
-        var swamps = Enumerable.Range(0, 4).Select(_ => (X: Range(10, width - 10), Y: Range(10, height - 10),
+        var swamps = Enumerable.Range(0, (int)Math.Round(4 * scale * scale)).Select(_ => (X: Range(10, width - 10), Y: Range(10, height - 10),
             A: Range(6, 16), B: Range(4, 10), Turn: Range(0, Math.PI))).ToArray();
-        double riverX = Range(40, 80), riverSwing = Range(6, 14), riverPhase = Range(0, Math.PI * 2), riverTilt = Range(-0.15, 0.15);
+        double riverX = Range(width * 40 / 121.0, width * 80 / 121.0), riverSwing = Range(6, 14), riverPhase = Range(0, Math.PI * 2), riverTilt = Range(-0.15, 0.15);
         for (int y = 0; y < height; y++)
         for (int x = 0; x < width; x++)
         {
@@ -58,17 +63,11 @@ public static class SyntheticScenario
             throw new InvalidOperationException("Не удалось разместить точки на участке.");
         }
 
-        var terminals = new List<Terminal>();
-        void Add(TerminalKind kind, string name, (int X, int Y) at)
-        {
-            int v = terrain.Vertex(at.X, at.Y);
-            terminals.Add(new(terminals.Count, kind, name, at.X * cell, at.Y * cell, elevation[v], v));
-        }
-        for (int i = 0; i < size.Pads; i++) Add(TerminalKind.Pad, $"КП-{i + 1}", Place(12, 12));
-        for (int i = 0; i < size.Junctions; i++) Add(TerminalKind.Junction, $"У-{i + 1}", Place(8, 5));
-        for (int i = 0; i < size.Sites; i++) Add(TerminalKind.Site, $"П-{i + 1}", Place(10, 6));
-        for (int i = 0; i < size.Ties; i++)
-            Add(TerminalKind.Tie, $"ВР-{i + 1}", Place(1, 14, (x, y) => Math.Min(Math.Min(x, y), Math.Min(width - 1 - x, height - 1 - y)) <= 6));
+        var padPlaces = Enumerable.Range(0, size.Pads).Select(_ => Place(12, 12)).ToList();
+        var junctionPlaces = Enumerable.Range(0, size.Junctions).Select(_ => Place(8, 5)).ToList();
+        var sitePlaces = Enumerable.Range(0, size.Sites).Select(_ => Place(10, 6)).ToList();
+        var tiePlaces = Enumerable.Range(0, size.Ties)
+            .Select(_ => Place(1, 14, (x, y) => Math.Min(Math.Min(x, y), Math.Min(width - 1 - x, height - 1 - y)) <= 6)).ToList();
 
         var pads = new PadData[size.Pads];
         for (int i = 0; i < size.Pads; i++)
@@ -88,10 +87,34 @@ public static class SyntheticScenario
             pads[i] = new(liquid, oil, Math.Round(Range(size.SupplyLowMPa, size.SupplyHighMPa), 2) * 1e6);
         }
 
-        var sites = Enumerable.Range(0, size.Sites).Select(_ => new SiteData(Math.Round(Range(5, 40), 1) * 1e6)).ToArray();
+        var sites = Enumerable.Range(0, size.Sites).Select(_ => new SiteData(Math.Round(Range(5, 40), 1) * 1e6)).ToList();
         double peakOil = Enumerable.Range(0, size.Months).Max(m => pads.Sum(p => p.Oil[m]));
         var ties = Enumerable.Range(0, size.Ties).Select(i => new TieData(Math.Round(Range(2.0, 3.5), 2) * 1e6,
             i % 2 == 1 ? Math.Round(peakOil * Range(0.5, 1.2)) : null)).ToArray();
+
+        if (size.CentroidSite)
+        {
+            double weight = pads.Sum(p => p.Liquid.Max());
+            double cx = Enumerable.Range(0, size.Pads).Sum(i => padPlaces[i].X * pads[i].Liquid.Max()) / weight;
+            double cy = Enumerable.Range(0, size.Pads).Sum(i => padPlaces[i].Y * pads[i].Liquid.Max()) / weight;
+            // The nearest free vertex that is not in the river.
+            var at = Enumerable.Range(0, width * height).Select(v => (X: v % width, Y: v / width))
+                .Where(p => factor[p.Y * width + p.X] <= 2.5 && !taken.Contains(p))
+                .MinBy(p => (p.X - cx) * (p.X - cx) + (p.Y - cy) * (p.Y - cy));
+            sitePlaces.Add(at);
+            sites.Add(new SiteData(sites.Select(s => s.PrepCost).Order().ElementAt(sites.Count / 2)));
+        }
+
+        var terminals = new List<Terminal>();
+        void Add(TerminalKind kind, string name, (int X, int Y) at)
+        {
+            int v = terrain.Vertex(at.X, at.Y);
+            terminals.Add(new(terminals.Count, kind, name, at.X * cell, at.Y * cell, elevation[v], v));
+        }
+        for (int i = 0; i < size.Pads; i++) Add(TerminalKind.Pad, $"КП-{i + 1}", padPlaces[i]);
+        for (int i = 0; i < size.Junctions; i++) Add(TerminalKind.Junction, $"У-{i + 1}", junctionPlaces[i]);
+        for (int i = 0; i < sitePlaces.Count; i++) Add(TerminalKind.Site, i < size.Sites ? $"П-{i + 1}" : "ЦМ", sitePlaces[i]);
+        for (int i = 0; i < size.Ties; i++) Add(TerminalKind.Tie, $"ВР-{i + 1}", tiePlaces[i]);
 
         PipeType[] pipes =
         [
@@ -100,13 +123,14 @@ public static class SyntheticScenario
         ];
         PlantType[] plants =
         [
-            new("БУОС-4000", 4000, 350e6), new("БУОС-8000", 8000, 520e6), new("БУОС-12000", 12000, 700e6), new("БУОС-20000", 20000, 950e6)
+            new("БУОС-4000", 4000, 350e6), new("БУОС-8000", 8000, 520e6), new("БУОС-12000", 12000, 700e6), new("БУОС-20000", 20000, 950e6),
+            new("БУОС-30000", 30000, 1250e6)
         ];
 
         return new Scenario
         {
             Settings = settings, Terminals = terminals.ToArray(), Pads = size.Pads, Junctions = size.Junctions,
-            Sites = size.Sites, Ties = size.Ties, Months = size.Months, Pad = pads, Site = sites, Tie = ties,
+            Sites = sitePlaces.Count, Ties = size.Ties, Months = size.Months, Pad = pads, Site = sites.ToArray(), Tie = ties,
             Pipes = pipes, Plants = plants, Terrain = terrain,
             Pairs = PairMatrix.FromTerrain(terrain, terminals, settings)
         };

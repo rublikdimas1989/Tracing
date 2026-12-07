@@ -52,6 +52,12 @@ public sealed class PairMatrix
         return made;
     }
 
+    /// <summary>The same routes for a subset of terminals, renumbered in the given order.</summary>
+    public PairMatrix Select(int[] terminals) => new(
+        terminals.Select(a => terminals.Select(b => works[a][b]).ToArray()).ToArray(),
+        terminals.Select(a => terminals.Select(b => metres[a][b]).ToArray()).ToArray(),
+        (a, b) => Profile(terminals[a], terminals[b]));
+
     /// <summary>Straight two-point profiles; used where no terrain grid exists.</summary>
     public static PairMatrix FromArrays(double[][] works, double[][] metres, double[] heights) =>
         new(works, metres, (a, b) => new([0, metres[a][b]], [heights[a], heights[b]], []));

@@ -8,18 +8,33 @@ Console.OutputEncoding = System.Text.Encoding.UTF8;
 if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
 {
     Console.WriteLine("""
-        Прототип выбора площадки БУОС, врезки и схемы сбора на синтетическом месторождении.
+        Прототип выбора площадок БУОС, врезок и схемы сбора на синтетическом месторождении.
 
           run   [--seed 1] [--svg файл.svg]   один сценарий с подробным отчётом
           bench [--seeds 20]                  серия сценариев, сводная таблица
 
         Общие параметры:
-          --pads 10 --junctions 30 --sites 20 --ties 5 --months 36   размер задачи (КП не больше 12)
+          --pads 10 --junctions 30 --sites 20 --ties 5 --months 36   размер задачи (КП не больше 30)
           --supply 2:4        пределы давления на КП, МПа (чем ниже, тем жёстче гидравлика)
           --levels 16         число уровней напора в таблице оценки
+
+        До 12 КП — один БУОС, полная таблица топологий и нижняя граница:
           --bound-levels 32   число уровней напора в таблице нижней границы
           --flat-table        оценка без учёта высот, как по таблице для горизонтальной трубы
           --no-flow           не добавлять к стартам поиска дерево потоковой релаксации
+
+        Больше 12 КП (или --field) — несколько БУОС, таблица топологий на частях сети.
+        По умолчанию узлов 3 на КП, площадок 30, сторона поля растёт как корень из числа КП;
+        к площадкам добавляется площадка ЦМ в центре масс КП.
+          --area 17           сторона поля, км
+          --max-plants 3      наибольшее число БУОС
+          --plants K          ровно столько БУОС
+          --table-pads 10     наибольшая часть сети, которую перестраивает таблица, КП (0 — без таблиц)
+          --table-junctions 20   узлов-кандидатов в таблице одной части
+          --screen 16         наборов площадок на каждое число БУОС, для которых стартовые сети считаются точно
+          --improve 4         наборов площадок на каждое число БУОС и вид старта, которые проходят локальный поиск
+          --sweep 5           других площадок, на которые при доводке переносится каждый БУОС (0 — без переноса)
+          --no-centroid       не добавлять площадку ЦМ
         """);
     return 0;
 }
@@ -35,12 +50,22 @@ int Number(string name, int fallback) => values.TryGetValue(name, out var v) ? i
 
 var supply = values.GetValueOrDefault("supply", "2:4").Split(':').Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray();
 if (supply.Length != 2 || supply[0] > supply[1]) { Console.Error.WriteLine("Параметр --supply задаётся как нижний:верхний, МПа."); return 2; }
-var size = new ScenarioSize(Number("pads", 10), Number("junctions", 30), Number("sites", 20), Number("ties", 5), Number("months", 36), supply[0], supply[1]);
+int padCount = Number("pads", 10);
+bool field = padCount > 12 || values.ContainsKey("field");
+bool large = padCount > 12;
+var size = new ScenarioSize(padCount, Number("junctions", large ? 3 * padCount : 30), Number("sites", large ? 30 : 20), Number("ties", 5),
+    Number("months", 36), supply[0], supply[1],
+    values.TryGetValue("area", out var area) ? double.Parse(area, CultureInfo.InvariantCulture) : large ? Math.Round(12 * Math.Sqrt(padCount / 10.0)) : 12,
+    field && !values.ContainsKey("no-centroid"));
+var fieldOptions = new FieldOptions(Number("max-plants", 3), Number("plants", 0), Number("screen", 16), Number("improve", 4),
+    Number("table-pads", 10), Number("table-junctions", 20), Number("levels", 16), SweepSites: Number("sweep", 5));
 var options = new SolverOptions(Number("levels", 16), Number("bound-levels", 32), values.ContainsKey("flat-table"),
     FlowStart: !values.ContainsKey("no-flow"));
 
 switch (args[0])
 {
+    case "run" when field: FieldReport.Run(Number("seed", 1), size, fieldOptions, values.GetValueOrDefault("svg")); return 0;
+    case "bench" when field: FieldReport.Bench(Number("seeds", 10), size, fieldOptions); return 0;
     case "run": Run(Number("seed", 1), values.GetValueOrDefault("svg")); return 0;
     case "bench": Bench(Number("seeds", 20)); return 0;
     default: Console.Error.WriteLine($"Неизвестная команда: {args[0]}"); return 2;
