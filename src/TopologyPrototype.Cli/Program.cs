@@ -1,0 +1,202 @@
+﻿using System.Diagnostics;
+using System.Globalization;
+using TopologyPrototype;
+
+CultureInfo.DefaultThreadCurrentCulture = CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ru-RU");
+Console.OutputEncoding = System.Text.Encoding.UTF8;
+
+if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+{
+    Console.WriteLine("""
+        Прототип выбора площадки БУОС, врезки и схемы сбора на синтетическом месторождении.
+
+          run   [--seed 1] [--svg файл.svg]   один сценарий с подробным отчётом
+          bench [--seeds 20]                  серия сценариев, сводная таблица
+
+        Общие параметры:
+          --pads 10 --junctions 30 --sites 20 --ties 5 --months 36   размер задачи (КП не больше 12)
+          --supply 2:4        пределы давления на КП, МПа (чем ниже, тем жёстче гидравлика)
+          --levels 16         число уровней напора в таблице оценки
+          --bound-levels 32   число уровней напора в таблице нижней границы
+          --flat-table        оценка без учёта высот, как по таблице для горизонтальной трубы
+        """);
+    return 0;
+}
+
+var values = new Dictionary<string, string>();
+for (int i = 1; i < args.Length; i++)
+{
+    if (!args[i].StartsWith("--")) { Console.Error.WriteLine($"Непонятный параметр: {args[i]}"); return 2; }
+    bool hasValue = i + 1 < args.Length && !args[i + 1].StartsWith("--");
+    values[args[i][2..]] = hasValue ? args[++i] : "true";
+}
+int Number(string name, int fallback) => values.TryGetValue(name, out var v) ? int.Parse(v, CultureInfo.InvariantCulture) : fallback;
+
+var supply = values.GetValueOrDefault("supply", "2:4").Split(':').Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray();
+if (supply.Length != 2 || supply[0] > supply[1]) { Console.Error.WriteLine("Параметр --supply задаётся как нижний:верхний, МПа."); return 2; }
+var size = new ScenarioSize(Number("pads", 10), Number("junctions", 30), Number("sites", 20), Number("ties", 5), Number("months", 36), supply[0], supply[1]);
+var options = new SolverOptions(Number("levels", 16), Number("bound-levels", 32), values.ContainsKey("flat-table"));
+
+switch (args[0])
+{
+    case "run": Run(Number("seed", 1), values.GetValueOrDefault("svg")); return 0;
+    case "bench": Bench(Number("seeds", 20)); return 0;
+    default: Console.Error.WriteLine($"Неизвестная команда: {args[0]}"); return 2;
+}
+
+static string Money(double value) => double.IsFinite(value) ? $"{value / 1e6:0.0}" : "—";
+
+void Run(int seed, string? svg)
+{
+    var clock = Stopwatch.StartNew();
+    var scenario = SyntheticScenario.Create(seed, size);
+    var pairsTime = clock.Elapsed;
+    var result = new PlacementSolver(scenario, options).Solve();
+    var groups = result.Groups;
+    string Name(int terminal) => scenario.Terminals[terminal].Name;
+
+    Console.WriteLine($"Сценарий {seed}: {scenario.Pads} КП, {scenario.Junctions} возможных узлов, {scenario.Sites} площадок, {scenario.Ties} врезок, {scenario.Months} мес.");
+    Console.WriteLine($"Пик жидкости {groups.Flow(scenario.FullMask).Max():0} м³/сут (месяц {groups.StarMonth + 1}), " +
+        $"пик нефти {Enumerable.Range(0, scenario.Months).Max(m => scenario.Pad.Sum(p => p.Oil[m])):0} м³/сут");
+    Console.WriteLine();
+    Console.WriteLine("Время");
+    Console.WriteLine($"  рельеф и матрица пар трасс            {pairsTime.TotalSeconds,7:0.00} с");
+    Console.WriteLine($"  таблица групп КП                      {result.GroupsTime.TotalSeconds,7:0.00} с");
+    Console.WriteLine($"  таблица топологий, оценка ({options.Levels} ур.)    {result.EstimateTableTime.TotalSeconds,7:0.00} с");
+    Console.WriteLine($"  таблица топологий, граница ({options.BoundLevels} ур.)   {result.BoundTableTime.TotalSeconds,7:0.00} с");
+    Console.WriteLine($"  точная проверка и улучшение           {result.VerifyTime.TotalSeconds,7:0.00} с");
+    Console.WriteLine();
+
+    Console.WriteLine("Площадки, млн ₽ (по возрастанию оценки)");
+    Console.WriteLine("  площадка  врезка   пост.часть   оценка  нижн.гр.  схема из таблицы    итог  расчётов");
+    foreach (var s in result.Sites.OrderBy(s => s.Estimate).ThenBy(s => s.LowerBound))
+    {
+        string tie = s.Outlet == null ? "—" : scenario.TieTerminal(s.Outlet.Tie).Name;
+        string line = $"  {scenario.SiteTerminal(s.Site).Name,-8}  {tie,-6}  {Money(s.Fixed),10}  {Money(s.Estimate),7}  {Money(s.LowerBound),8}";
+        if (s.Search is { } search)
+            line += $"  {Money(s.Fixed + s.TableTreeCost),16}  {Money(s.Total),6}  {search.Sized,8}" + (s.Site == result.Best ? "  ← лучшая" : "");
+        else
+            line += double.IsFinite(s.LowerBound) ? "  отсечена: нижняя граница не лучше найденного" : "  недопустима";
+        Console.WriteLine(line);
+    }
+    Console.WriteLine();
+    if (result.BestSite is not { } best)
+    {
+        Console.WriteLine("Допустимого решения нет.");
+        return;
+    }
+    Console.WriteLine($"Проверено площадок: {result.VerifiedCount} из {scenario.Sites}; деревьев рассчитано точно: {result.Sized}");
+    Console.WriteLine($"Лучшее решение:  {Money(best.Total)} млн ₽");
+    Console.WriteLine($"Нижняя граница:  {Money(result.LowerBound)} млн ₽ (ни одна площадка и схема в этой модели не дешевле)");
+    Console.WriteLine($"Разрыв:          {result.Gap:P1} от полной стоимости, {result.NetworkGap:P1} от стоимости трубопроводов");
+    Console.WriteLine();
+
+    var tree = best.Search!.Tree;
+    var value = best.Search.Evaluation;
+    Console.WriteLine($"БУОС на площадке {scenario.SiteTerminal(best.Site).Name}: {best.Plant!.Name} {Money(best.Plant.Price)}, " +
+        $"подготовка {Money(scenario.Site[best.Site].PrepCost)}, нефтепровод {Money(best.Outlet!.Cost)}, сбор {Money(value.Cost)} млн ₽");
+    Console.WriteLine();
+    Console.WriteLine("Сеть сбора");
+    Console.WriteLine("  откуда → куда          длина, м   труба   пик, м³/сут  стоимость, млн ₽  КП на участке");
+    var children = tree.Children(out var roots);
+    void Print(int node, int depth)
+    {
+        int to = tree.Parent[node] < 0 ? scenario.SiteStart + best.Site : tree.Terminal[tree.Parent[node]];
+        double length = scenario.Pairs.Metres(tree.Terminal[node], to);
+        double cost = scenario.Pairs.Works(tree.Terminal[node], to) + scenario.Pipes[value.Pipes[node]].PricePerM * length;
+        string label = new string(' ', depth * 2) + $"{Name(tree.Terminal[node])} → {Name(to)}";
+        var members = Enumerable.Range(0, scenario.Pads).Where(p => (value.Masks[node] & 1 << p) != 0).Select(p => (p + 1).ToString());
+        Console.WriteLine($"  {label,-22} {length,8:0}  {scenario.Pipes[value.Pipes[node]].Name,6}  {groups.Flow(value.Masks[node]).Max(),11:0}  {Money(cost),16}  {string.Join(",", members)}");
+        foreach (int c in children[node]) Print(c, depth + 1);
+    }
+    foreach (int r in roots) Print(r, 0);
+    Console.WriteLine();
+
+    Console.WriteLine($"Врезки для площадки {scenario.SiteTerminal(best.Site).Name}");
+    Console.WriteLine("  врезка  длина, м   труба  стоимость, млн ₽");
+    foreach (var o in best.Outlets)
+        Console.WriteLine($"  {scenario.TieTerminal(o.Tie).Name,-6} {o.Length,9:0}  " +
+            (o.Usable ? $"{scenario.Pipes[o.Pipe].Name,6}  {Money(o.Cost),16}" + (o == best.Outlet ? "  ← выбрана" : "") : $"     —  {o.Refusal}"));
+    Console.WriteLine();
+
+    Console.WriteLine($"Что даёт стартовая схема (площадка {scenario.SiteTerminal(best.Site).Name}, сбор, млн ₽)");
+    Console.WriteLine("  старт                  до улучшения  после улучшения  шагов  расчётов");
+    foreach (var (kind, start) in result.StartTrees(best.Site))
+    {
+        var found = new LocalSearch(scenario, new TreeEvaluator(scenario, groups)).Improve(start, best.Site);
+        Console.WriteLine($"  {StartName(kind),-22} {Money(found.StartCost),12}  {Money(found.Evaluation.Cost),15}  {found.Steps,5}  {found.Sized,8}");
+    }
+    Console.WriteLine($"  {"лучший из стартов",-22} {"",12}  {Money(value.Cost),15}");
+
+    if (svg != null)
+    {
+        File.WriteAllText(svg, SvgReport.Render(scenario, best));
+        Console.WriteLine();
+        Console.WriteLine($"Схема сохранена: {svg}");
+    }
+}
+
+static string StartName(StartKind kind) => kind switch
+{
+    StartKind.EstimateTable => "таблица оценки",
+    StartKind.BoundTable => "таблица границы",
+    StartKind.SpanningTree => "остовное дерево",
+    _ => "звезда"
+};
+
+void Bench(int seeds)
+{
+    Console.WriteLine($"{size.Pads} КП, {size.Junctions} узлов, {size.Sites} площадок, {size.Ties} врезок; давление на КП {size.SupplyLowMPa:0.0#}–{size.SupplyHighMPa:0.0#} МПа; уровней: оценка {options.Levels}, граница {options.BoundLevels}");
+    Console.WriteLine();
+    Console.WriteLine("  сцен.  таблицы, с  проверка, с  площадок  расчётов  итог, млн ₽  разрыв  по трубам  таблица как есть  таблица+улучш.  остов+улучш.  звезда+улучш.");
+    var rows = new List<(double Tables, double Verify, int Sites, int Sized, double Gap, double NetworkGap, double Raw, double Table, double Prim, double Star)>();
+    for (int seed = 1; seed <= seeds; seed++)
+    {
+        var scenario = SyntheticScenario.Create(seed, size);
+        var result = new PlacementSolver(scenario, options).Solve();
+        if (result.BestSite is not { } best)
+        {
+            Console.WriteLine($"  {seed,5}  допустимого решения нет");
+            continue;
+        }
+        double tables = (result.GroupsTime + result.EstimateTableTime + result.BoundTableTime).TotalSeconds;
+        double gathering = best.Search!.Evaluation.Cost;
+        var starts = result.StartTrees(best.Site);
+        double After(StartKind kind)
+        {
+            var start = starts.Where(s => s.Kind == kind).Select(s => s.Tree).FirstOrDefault();
+            if (start == null) return double.PositiveInfinity;
+            return new LocalSearch(scenario, new TreeEvaluator(scenario, result.Groups)).Improve(start, best.Site).Evaluation.Cost / gathering - 1;
+        }
+        double raw = best.TableTreeCost / gathering - 1, table = After(StartKind.EstimateTable), prim = After(StartKind.SpanningTree), star = After(StartKind.Star);
+        rows.Add((tables, result.VerifyTime.TotalSeconds, result.VerifiedCount, result.Sized, result.Gap, result.NetworkGap, raw, table, prim, star));
+        Console.WriteLine($"  {seed,5}  {tables,10:0.00}  {result.VerifyTime.TotalSeconds,11:0.00}  {result.VerifiedCount,8}  {result.Sized,8}  {Money(best.Total),11}  {result.Gap,6:P1}  {result.NetworkGap,9:P1}  {Signed(raw),16}  {Signed(table),14}  {Signed(prim),12}  {Signed(star),13}");
+    }
+    if (rows.Count == 0) return;
+    Console.WriteLine();
+    Console.WriteLine($"Сценариев с решением: {rows.Count} из {seeds}");
+    Console.WriteLine($"Таблицы, с:            медиана {Median(rows.Select(r => r.Tables)):0.00}, максимум {rows.Max(r => r.Tables):0.00}");
+    Console.WriteLine($"Проверка, с:           медиана {Median(rows.Select(r => r.Verify)):0.00}, максимум {rows.Max(r => r.Verify):0.00}");
+    Console.WriteLine($"Проверено площадок:    медиана {Median(rows.Select(r => (double)r.Sites)):0}, максимум {rows.Max(r => r.Sites)} из {size.Sites}");
+    Console.WriteLine($"Разрыв до границы:     медиана {Median(rows.Select(r => r.Gap)):P1}, максимум {rows.Max(r => r.Gap):P1} от полной стоимости");
+    Console.WriteLine($"                       медиана {Median(rows.Select(r => r.NetworkGap)):P1}, максимум {rows.Max(r => r.NetworkGap):P1} от стоимости трубопроводов");
+    Console.WriteLine("Стоимость сбора на лучшей площадке относительно итоговой (итог — лучший из всех стартов):");
+    Line("схема из таблицы оценки как есть", rows.Select(r => r.Raw));
+    Line("таблица оценки + улучшение", rows.Select(r => r.Table));
+    Line("остовное дерево + улучшение", rows.Select(r => r.Prim));
+    Line("звезда + улучшение", rows.Select(r => r.Star));
+
+    void Line(string name, IEnumerable<double> shares)
+    {
+        var list = shares.ToArray();
+        Console.WriteLine($"  {name + ":",-34} медиана {Signed(Median(list))}, максимум {Signed(list.Max())}, хуже итога в {list.Count(v => v > 1e-9)} из {list.Length}");
+    }
+}
+
+static string Signed(double share) => double.IsFinite(share) ? share.ToString("+0.0%;−0.0%;0.0%") : "недопустима";
+
+static double Median(IEnumerable<double> source)
+{
+    var sorted = source.Order().ToArray();
+    return sorted.Length % 2 == 1 ? sorted[sorted.Length / 2] : (sorted[sorted.Length / 2 - 1] + sorted[sorted.Length / 2]) / 2;
+}
