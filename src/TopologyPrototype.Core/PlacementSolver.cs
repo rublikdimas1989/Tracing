@@ -30,7 +30,7 @@ public sealed record SiteOutcome(int Site)
 
 public sealed record PlacementResult(SiteOutcome[] Sites, int Best, double LowerBound,
     TimeSpan GroupsTime, TimeSpan EstimateTableTime, TimeSpan BoundTableTime, TimeSpan VerifyTime,
-    int Sized, GroupTable Groups, TopologyTable EstimateTable, TopologyTable BoundTable)
+    int Sized, GroupTable Groups, TopologyTable EstimateTable, TopologyTable BoundTable, SolverOptions Options)
 {
     public bool Found => Best >= 0;
     public SiteOutcome? BestSite => Best >= 0 ? Sites[Best] : null;
@@ -41,22 +41,28 @@ public sealed record PlacementResult(SiteOutcome[] Sites, int Best, double Lower
     public int VerifiedCount => Sites.Count(s => s.Verified);
 
     /// <summary>Trees a search can start from, most informed first.</summary>
-    public (StartKind Kind, GatherTree Tree)[] StartTrees(int site)
+    public (StartKind Kind, GatherTree Tree)[] StartTrees(int site, TreeEvaluator evaluator)
     {
         var scenario = Groups.Scenario;
         var list = new List<(StartKind, GatherTree)>();
         if (EstimateTable.Trace(site) is { } estimated) list.Add((StartKind.EstimateTable, estimated));
         if (BoundTable.Trace(site) is { } bounded) list.Add((StartKind.BoundTable, bounded));
+        if (Options.FlowStart) list.Add((StartKind.Flow, new FlowRelaxation(scenario, Groups).Best(site, evaluator)));
         list.Add((StartKind.SpanningTree, GatherTree.Prim(scenario, Groups, site)));
         list.Add((StartKind.Star, GatherTree.Star(scenario)));
         return list.ToArray();
     }
 }
 
-public enum StartKind { EstimateTable, BoundTable, SpanningTree, Star }
+public enum StartKind { EstimateTable, BoundTable, Flow, SpanningTree, Star }
 
 /// <param name="VerifyAll">Verify every site instead of stopping at the lower bound; for checks and comparisons.</param>
-public sealed record SolverOptions(int Levels = 16, int BoundLevels = 32, bool FlatTable = false, int Beam = 16, bool VerifyAll = false);
+/// <param name="FlowStart">Add the tree of the flow relaxation to the starting trees of the search.</param>
+public sealed record SolverOptions(int Levels = 16, int BoundLevels = 32, bool FlatTable = false, int Beam = 16, bool VerifyAll = false,
+    bool FlowStart = true);
+
+/// <summary>Choice made without the topology tables. <see cref="Site"/> is −1 when nothing feasible was found.</summary>
+public sealed record TablelessResult(int Site, double Total, SearchResult? Search, int Sized, TimeSpan Time);
 
 /// <summary>
 /// One plant for the whole field: chooses the site, the tie-in and the gathering tree.
@@ -91,7 +97,7 @@ public sealed class PlacementSolver(Scenario scenario, SolverOptions? options = 
         var evaluator = new TreeEvaluator(scenario, groups);
         var search = new LocalSearch(scenario, evaluator) { Beam = options.Beam };
         var result = new PlacementResult(sites, -1, lowerBound, groupsTime, estimate.Elapsed, bound.Elapsed, TimeSpan.Zero,
-            0, groups, estimate, bound);
+            0, groups, estimate, bound, options);
         int best = -1;
         double incumbent = double.PositiveInfinity;
         foreach (var candidate in sites.OrderBy(s => s.Estimate).ThenBy(s => s.LowerBound).ToArray())
@@ -101,7 +107,7 @@ public sealed class PlacementSolver(Scenario scenario, SolverOptions? options = 
             SearchResult? found = null;
             double tableTree = double.PositiveInfinity;
             int sizedBefore = evaluator.Sized;
-            foreach (var (kind, tree) in result.StartTrees(site))
+            foreach (var (kind, tree) in result.StartTrees(site, evaluator))
             {
                 var attempt = search.Improve(tree, site);
                 if (kind == StartKind.EstimateTable) tableTree = attempt.StartCost;
@@ -111,6 +117,45 @@ public sealed class PlacementSolver(Scenario scenario, SolverOptions? options = 
             if (sites[site].Total < incumbent) { incumbent = sites[site].Total; best = site; }
         }
         return result with { Best = best, VerifyTime = clock.Elapsed, Sized = evaluator.Sized };
+    }
+
+    /// <summary>
+    /// The same choice without the topology tables: every site gets one starting tree (from the
+    /// flow relaxation or the spanning tree), the trees are sized exactly, and the few cheapest
+    /// sites go through the local search. This path has no lower bound, so it cannot say how
+    /// good its answer is.
+    /// </summary>
+    public static TablelessResult SolveWithoutTables(Scenario scenario, GroupTable groups, StartKind start, int improved = 3)
+    {
+        var clock = Stopwatch.StartNew();
+        var evaluator = new TreeEvaluator(scenario, groups);
+        var search = new LocalSearch(scenario, evaluator);
+        var relaxation = new FlowRelaxation(scenario, groups);
+        var ranked = new List<(double Total, double Fixed, int Site, GatherTree Tree)>();
+        for (int site = 0; site < scenario.Sites; site++)
+        {
+            double fixedPart = Fixed(scenario, groups, site).Fixed;
+            if (!double.IsFinite(fixedPart)) continue;
+            var tree = start switch
+            {
+                StartKind.Flow => relaxation.Best(site, evaluator),
+                StartKind.SpanningTree => GatherTree.Prim(scenario, groups, site),
+                _ => throw new ArgumentException("Only the flow relaxation and the spanning tree work without tables.", nameof(start))
+            };
+            double asIs = evaluator.Evaluate(tree, site).Cost;
+            // A tree that fails the exact check is still ranked, by a price it cannot beat.
+            ranked.Add((fixedPart + (double.IsFinite(asIs) ? asIs : 1e12 + evaluator.LowerEstimate(tree, site)), fixedPart, site, tree));
+        }
+        int best = -1;
+        double total = double.PositiveInfinity;
+        SearchResult? kept = null;
+        foreach (var (_, fixedPart, site, tree) in ranked.OrderBy(r => r.Total).Take(improved))
+        {
+            var found = search.Improve(tree, site);
+            if (fixedPart + found.Evaluation.Cost >= total) continue;
+            total = fixedPart + found.Evaluation.Cost; best = site; kept = found;
+        }
+        return new(best, total, kept, evaluator.Sized, clock.Elapsed);
     }
 
     /// <summary>Part of the price that depends on the site alone: plant type, preparation and the best oil outlet.</summary>
