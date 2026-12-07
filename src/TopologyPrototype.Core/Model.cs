@@ -92,6 +92,40 @@ public sealed class Scenario
         };
     }
 
+    /// <summary>
+    /// The same field with more junction candidates and more candidate sites at the given
+    /// points; each point moves to the nearest grid vertex outside the river. New sites get the
+    /// median preparation cost. Routes are found anew for all terminals.
+    /// </summary>
+    public Scenario Extend((double X, double Y, string Name)[] junctions, (double X, double Y, string Name)[] sites)
+    {
+        var terrain = Terrain ?? throw new InvalidOperationException("Сценарий без рельефа нельзя дополнить точками.");
+        Terminal Snap((double X, double Y, string Name) point, TerminalKind kind)
+        {
+            int best = -1;
+            double nearest = double.PositiveInfinity;
+            for (int v = 0; v < terrain.Factor.Length; v++)
+            {
+                if (terrain.Factor[v] > 2.5) continue;
+                var (x, y) = terrain.Point(v);
+                double distance = (x - point.X) * (x - point.X) + (y - point.Y) * (y - point.Y);
+                if (distance < nearest) { nearest = distance; best = v; }
+            }
+            var at = terrain.Point(best);
+            return new(0, kind, point.Name, at.X, at.Y, terrain.Elevation[best], best);
+        }
+        var list = Terminals.Take(SiteStart).Concat(junctions.Select(j => Snap(j, TerminalKind.Junction)))
+            .Concat(Terminals.Skip(SiteStart).Take(Sites)).Concat(sites.Select(s => Snap(s, TerminalKind.Site)))
+            .Concat(Terminals.Skip(TieStart)).Select((t, i) => t with { Index = i }).ToArray();
+        double prep = Site.Select(s => s.PrepCost).Order().ElementAt(Site.Length / 2);
+        return new Scenario
+        {
+            Settings = Settings, Terminals = list, Pads = Pads, Junctions = Junctions + junctions.Length, Sites = Sites + sites.Length,
+            Ties = Ties, Months = Months, Pad = Pad, Site = [.. Site, .. sites.Select(_ => new SiteData(prep))], Tie = Tie,
+            Pipes = Pipes, Plants = Plants, Terrain = terrain, Pairs = PairMatrix.FromTerrain(terrain, list, Settings)
+        };
+    }
+
     public Terminal SiteTerminal(int site) => Terminals[SiteStart + site];
     public Terminal TieTerminal(int tie) => Terminals[TieStart + tie];
 }

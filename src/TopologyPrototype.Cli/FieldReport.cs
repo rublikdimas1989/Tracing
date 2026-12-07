@@ -55,6 +55,46 @@ static class FieldReport
         }
         Timed("best-star", "лучшая из площадок, от каждой КП своя труба", () => Enumerable.Range(0, scenario.Sites)
             .Select(site => solver.Star([site])).Where(s => s != null).MinBy(s => s!.Total));
+
+        // The weighted Steiner network: the plant and the junctions stand where the pulls of the
+        // lines, proportional to their price per metre, are in balance. Its points are added to
+        // the field as one more site (ТР) and as junction candidates (Ш-…).
+        if (new WeightedSteiner(scenario, solver.Groups) is var steiner && steiner.Build() is { } layout)
+        {
+            var (extended, drawn, point) = steiner.Place(layout);
+            var wide = new FieldSolver(extended, options);
+            Timed("st-star", "БУОС в точке равновесия, от каждой КП своя труба", () => wide.Star([point]));
+            Timed("st-asis", "БУОС в точке равновесия, сеть Штейнера с весами как есть", () => wide.Pack(drawn, [point]));
+            Timed("st-polish", "то же после локального поиска и доводки", () => wide.Polish(drawn, [point]));
+            Timed("st-opt", "БУОС в точке равновесия, сеть оптимизирована с нуля", () => wide.Optimise([point]));
+            Timed("st-full", "полный алгоритм, точки Штейнера добавлены: площадка и узлы", () => wide.Solve().Best);
+            Timed("st-junc", "полный алгоритм, точки Штейнера добавлены: только узлы", () => new FieldSolver(steiner.WithJunctions(layout), options).Solve().Best);
+        }
+
+        // The answer of the full algorithm turned into a Kirchhoff–Steiner network: its branching
+        // points are let go to their balance and offered to the search as junction candidates.
+        if (result.Best is { } found)
+        {
+            var (freed, moved, points) = new WeightedSteiner(scenario, solver.Groups).Free(found.Tree, found.Sites);
+            var open = new FieldSolver(freed, options);
+            Timed("ks-asis", $"лучшая сеть, точки ветвления в равновесии ({points} точек), как есть", () => open.Pack(moved, found.Sites));
+            Timed("ks-polish", "она же и исходная после локального поиска и доводки", () =>
+                new[] { open.Polish(moved, found.Sites), open.Polish(found.Tree, found.Sites) }.Where(s => s != null).MinBy(s => s!.Total));
+            Timed("ks-loop", "то же, повторяя, пока сеть дешевеет", () =>
+            {
+                var (field, groups, current) = (scenario, solver.Groups, found);
+                for (int round = 0; round < 6; round++)
+                {
+                    var (wider, shifted, count) = new WeightedSteiner(field, groups).Free(current.Tree, current.Sites);
+                    if (count == 0) break;
+                    var next = new FieldSolver(wider, options);
+                    var better = new[] { next.Polish(shifted, current.Sites), next.Polish(current.Tree, current.Sites) }.Where(s => s != null).MinBy(s => s!.Total);
+                    if (better == null || better.Total > current.Total - 1) break;
+                    (field, groups, current) = (wider, next.Groups, better);
+                }
+                return current;
+            });
+        }
         return new(solver, result, seconds, list);
     }
 
@@ -117,10 +157,10 @@ static class FieldReport
         Console.WriteLine();
 
         Console.WriteLine("Сравнение вариантов, млн ₽");
-        Console.WriteLine("  вариант                                                  БУОС  установки   нефть    сбор     итог   к полному  время, с");
+        Console.WriteLine("  вариант                                                          БУОС  установки   нефть    сбор     итог   к полному  время, с");
         foreach (var variant in outcome.Variants)
         {
-            string line = $"  {variant.Name,-54}";
+            string line = $"  {variant.Name,-62}";
             if (variant.Solution is { } s)
                 line += $"  {s.Sites.Length,4}  {Money(s.Plants.Sum(p => p.Cost - p.Outlet!.Cost)),9}  {Money(s.Plants.Sum(p => p.Outlet!.Cost)),6}  {Money(s.Evaluation.Cost),6}  {Money(s.Total),7}  {Signed(s.Total / best.Total - 1),10}";
             else
@@ -143,8 +183,8 @@ static class FieldReport
         Console.WriteLine();
         Console.WriteLine("Все столбцы после времени — полная стоимость варианта относительно полного алгоритма.");
         Console.WriteLine();
-        string[] keys = ["before", "span", "flow", "k1", "cm-star", "cm-opt", "km-star", "km-opt", "best-star"];
-        Console.WriteLine("  сцен.  БУОС  итог, млн ₽  время, с  перенос/табл.  без доводки  только остов  только поток  один БУОС   ЦМ+звезда    ЦМ+сеть  K ЦМ+звезда  K ЦМ+сеть  лучш. звезда");
+        string[] keys = ["before", "span", "flow", "k1", "cm-star", "cm-opt", "km-star", "km-opt", "best-star", "st-star", "st-asis", "st-polish", "st-opt", "st-full", "st-junc", "ks-asis", "ks-polish", "ks-loop"];
+        Console.WriteLine("  сцен.  БУОС  итог, млн ₽  время, с  перенос/табл.  без доводки  только остов  только поток  один БУОС   ЦМ+звезда    ЦМ+сеть  K ЦМ+звезда  K ЦМ+сеть  лучш. звезда  ТР+звезда  Штейнер как есть  Штейнер+поиск    ТР+сеть  полный+точки Ш  полный+узлы Ш  КШ как есть  КШ+поиск  КШ повторы");
         var rows = new List<Outcome>();
         for (int seed = 1; seed <= seeds; seed++)
         {
@@ -158,7 +198,7 @@ static class FieldReport
             string Cell(string key, int width) =>
                 (outcome.Of(key) is { } v ? v.Solution is { } s ? Signed(s.Total / best.Total - 1) : "не проходит" : "—").PadLeft(width);
             Console.WriteLine($"  {seed,5}  {best.Sites.Length,4}  {Money(best.Total),11}  {outcome.Seconds,8:0.0}  {outcome.Result.SweepWins + "/" + outcome.Result.WindowWins + " из " + outcome.Result.Windows,13}" +
-                $"  {Cell("before", 11)}  {Cell("span", 12)}  {Cell("flow", 12)}  {Cell("k1", 9)}  {Cell("cm-star", 10)}  {Cell("cm-opt", 9)}  {Cell("km-star", 11)}  {Cell("km-opt", 9)}  {Cell("best-star", 12)}");
+                $"  {Cell("before", 11)}  {Cell("span", 12)}  {Cell("flow", 12)}  {Cell("k1", 9)}  {Cell("cm-star", 10)}  {Cell("cm-opt", 9)}  {Cell("km-star", 11)}  {Cell("km-opt", 9)}  {Cell("best-star", 12)}  {Cell("st-star", 9)}  {Cell("st-asis", 16)}  {Cell("st-polish", 13)}  {Cell("st-opt", 9)}  {Cell("st-full", 14)}  {Cell("st-junc", 13)}  {Cell("ks-asis", 11)}  {Cell("ks-polish", 8)}  {Cell("ks-loop", 10)}");
         }
         if (rows.Count == 0) return;
         Console.WriteLine();
@@ -174,7 +214,12 @@ static class FieldReport
             ["before"] = "без доводки", ["span"] = "старт только от остовного леса", ["flow"] = "старт только от потоковой релаксации",
             ["k1"] = "лучшее с одним БУОС", ["cm-star"] = "БУОС в центре масс, свои трубы", ["cm-opt"] = "БУОС в центре масс, сеть оптимизирована",
             ["km-star"] = "K БУОС в центрах масс групп, свои трубы", ["km-opt"] = "K БУОС в центрах масс групп, сеть оптимизирована",
-            ["best-star"] = "лучшая из площадок, свои трубы"
+            ["best-star"] = "лучшая из площадок, свои трубы",
+            ["st-star"] = "БУОС в точке равновесия, свои трубы", ["st-asis"] = "БУОС в точке равновесия, сеть Штейнера как есть",
+            ["st-polish"] = "сеть Штейнера после поиска и доводки", ["st-opt"] = "БУОС в точке равновесия, сеть с нуля",
+            ["st-full"] = "полный алгоритм + площадка и узлы Штейнера", ["st-junc"] = "полный алгоритм + только узлы Штейнера",
+            ["ks-asis"] = "лучшая сеть с точками в равновесии, как есть", ["ks-polish"] = "она же после поиска и доводки",
+            ["ks-loop"] = "то же с повторами, пока дешевеет"
         };
         foreach (string key in keys)
         {

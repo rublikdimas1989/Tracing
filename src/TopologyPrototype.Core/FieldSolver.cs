@@ -103,6 +103,13 @@ public sealed class FieldSolver
         return best == null ? null : Finish(best, false);
     }
 
+    /// <summary>Improves a given network by the local search and the finishing steps; the plants stay where they are.</summary>
+    public FieldSolution? Polish(GatherTree start, int[] sites)
+    {
+        var found = Search(false).Improve(start, sites, Economics);
+        return double.IsFinite(found.Total) && Pack(found.Tree, found.Sites) is { } packed ? Finish(packed, false) : null;
+    }
+
     /// <summary>
     /// Sites nearest to the centres of mass of the pads, weighted by peak rates. For several
     /// plants the pads are first divided into groups by the k-means method.
