@@ -30,6 +30,10 @@ public sealed record FieldResult(FieldSolution? Best, FieldSolution? BeforeFinis
     SortedDictionary<int, FieldSolution> ByPlants, int SetsRanked, int Searches, TimeSpan ScreenTime, TimeSpan SearchTime, TimeSpan FinishTime,
     int SweepWins, int Windows, int WindowWins);
 
+/// <summary>An answer whose branching points were let go: the field with the points added, its solver and the network.</summary>
+/// <param name="Rounds">Rounds that made the network cheaper.</param>
+public sealed record FreedField(Scenario Scenario, FieldSolver Solver, FieldSolution Solution, int Rounds);
+
 /// <summary>
 /// Fields too large for one topology table: several plants, any number of pads up to 30.
 /// Sets of sites are ranked by quick estimates, the best get starting networks from a spanning
@@ -108,6 +112,29 @@ public sealed class FieldSolver
     {
         var found = Search(false).Improve(start, sites, Economics);
         return double.IsFinite(found.Total) && Pack(found.Tree, found.Sites) is { } packed ? Finish(packed, false) : null;
+    }
+
+    /// <summary>
+    /// Turns an answer into a Kirchhoff–Steiner network. The branching points are let go to where
+    /// the pulls of their lines cancel out (<see cref="WeightedSteiner.Free"/>), the points are
+    /// added to the field as junction candidates, and the local search with the finishing steps
+    /// runs again, from the moved network and from the given one. Repeated while the exact price
+    /// falls. The plants stay at their sites.
+    /// </summary>
+    public FreedField FreePoints(FieldSolution solution, int rounds = 6)
+    {
+        var state = new FreedField(scenario, this, solution, 0);
+        while (state.Rounds < rounds)
+        {
+            var current = state.Solution;
+            var (wider, moved, points) = new WeightedSteiner(state.Scenario, state.Solver.Groups).Free(current.Tree, current.Sites);
+            if (points == 0) break;
+            var next = new FieldSolver(wider, options);
+            var better = new[] { next.Polish(moved, current.Sites), next.Polish(current.Tree, current.Sites) }.Where(s => s != null).MinBy(s => s!.Total);
+            if (better == null || better.Total > current.Total - 1) break;
+            state = new(wider, next, better, state.Rounds + 1);
+        }
+        return state;
     }
 
     /// <summary>

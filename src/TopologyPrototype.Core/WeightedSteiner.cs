@@ -169,15 +169,20 @@ public sealed class WeightedSteiner
     /// </summary>
     public (Scenario Scenario, GatherTree Tree, int Site) Place(SteinerLayout layout)
     {
-        var extended = scenario.Extend(layout.Junctions.Select((p, i) => (p.X, p.Y, $"Ш-{i + 1}")).ToArray(), [(layout.Plant.X, layout.Plant.Y, "ТР")]);
+        var extended = scenario.Extend(Named(layout.Junctions), [(layout.Plant.X, layout.Plant.Y, "ТР")]);
         int first = scenario.SiteStart;
         var terminal = Enumerable.Range(0, layout.Parent.Length).Select(i => i < scenario.Pads ? i : first + i - scenario.Pads).ToArray();
         return (extended, new GatherTree(terminal, layout.Parent).Normalize(scenario.Pads), scenario.Sites);
     }
 
     /// <summary>The scenario with the junction points of the layout added as junction candidates; the sites stay as given.</summary>
-    public Scenario WithJunctions(SteinerLayout layout) =>
-        scenario.Extend(layout.Junctions.Select((p, i) => (p.X, p.Y, $"Ш-{i + 1}")).ToArray(), []);
+    public Scenario WithJunctions(SteinerLayout layout) => scenario.Extend(Named(layout.Junctions), []);
+
+    (double X, double Y, string Name)[] Named(IEnumerable<(double X, double Y)> points)
+    {
+        int taken = scenario.Terminals.Count(t => t.Name.StartsWith("Ш-"));
+        return points.Select((p, i) => (p.X, p.Y, $"Ш-{taken + i + 1}")).ToArray();
+    }
 
     /// <summary>
     /// A given network with its branching points let go. Every junction, and every pad that takes
@@ -231,7 +236,7 @@ public sealed class WeightedSteiner
         }
 
         var points = Enumerable.Range(0, position.Count).Where(j => alive[j] && free[j]).ToArray();
-        var extended = scenario.Extend(points.Select((j, i) => (position[j].X, position[j].Y, $"Ш-{i + 1}")).ToArray(), []);
+        var extended = scenario.Extend(Named(points.Select(j => position[j])), []);
         var index = new int[position.Count];
         var terminal = new List<int>();
         for (int i = 0; i < position.Count; i++)

@@ -7,7 +7,7 @@ static class FieldReport
 {
     sealed record Variant(string Key, string Name, FieldSolution? Solution, double Seconds);
 
-    sealed record Outcome(FieldSolver Solver, FieldResult Result, double Seconds, List<Variant> Variants)
+    sealed record Outcome(FieldSolver Solver, FieldResult Result, double Seconds, List<Variant> Variants, FreedField? Freed)
     {
         public Variant? Of(string key) => Variants.FirstOrDefault(v => v.Key == key);
     }
@@ -71,31 +71,19 @@ static class FieldReport
             Timed("st-junc", "полный алгоритм, точки Штейнера добавлены: только узлы", () => new FieldSolver(steiner.WithJunctions(layout), options).Solve().Best);
         }
 
+        FreedField? freed = null;
         // The answer of the full algorithm turned into a Kirchhoff–Steiner network: its branching
         // points are let go to their balance and offered to the search as junction candidates.
         if (result.Best is { } found)
         {
-            var (freed, moved, points) = new WeightedSteiner(scenario, solver.Groups).Free(found.Tree, found.Sites);
-            var open = new FieldSolver(freed, options);
+            var (wider, moved, points) = new WeightedSteiner(scenario, solver.Groups).Free(found.Tree, found.Sites);
+            var open = new FieldSolver(wider, options);
             Timed("ks-asis", $"лучшая сеть, точки ветвления в равновесии ({points} точек), как есть", () => open.Pack(moved, found.Sites));
             Timed("ks-polish", "она же и исходная после локального поиска и доводки", () =>
                 new[] { open.Polish(moved, found.Sites), open.Polish(found.Tree, found.Sites) }.Where(s => s != null).MinBy(s => s!.Total));
-            Timed("ks-loop", "то же, повторяя, пока сеть дешевеет", () =>
-            {
-                var (field, groups, current) = (scenario, solver.Groups, found);
-                for (int round = 0; round < 6; round++)
-                {
-                    var (wider, shifted, count) = new WeightedSteiner(field, groups).Free(current.Tree, current.Sites);
-                    if (count == 0) break;
-                    var next = new FieldSolver(wider, options);
-                    var better = new[] { next.Polish(shifted, current.Sites), next.Polish(current.Tree, current.Sites) }.Where(s => s != null).MinBy(s => s!.Total);
-                    if (better == null || better.Total > current.Total - 1) break;
-                    (field, groups, current) = (wider, next.Groups, better);
-                }
-                return current;
-            });
+            Timed("ks-loop", "то же, повторяя, пока сеть дешевеет", () => (freed = solver.FreePoints(found)).Solution);
         }
-        return new(solver, result, seconds, list);
+        return new(solver, result, seconds, list, freed);
     }
 
     public static void Run(int seed, ScenarioSize size, FieldOptions options, string? svg)
@@ -106,7 +94,6 @@ static class FieldReport
         var outcome = Compute(scenario, options);
         var (solver, result) = (outcome.Solver, outcome.Result);
         var groups = solver.Groups;
-        string Name(int terminal) => scenario.Terminals[terminal].Name;
 
         Console.WriteLine($"Сценарий {seed}: {scenario.Pads} КП, {scenario.Junctions} возможных узлов, {scenario.Sites} площадок" +
             (size.CentroidSite ? " (последняя, ЦМ, — в центре масс КП)" : "") + $", {scenario.Ties} врезок, {scenario.Months} мес.; поле {size.AreaKm:0.#}×{size.AreaKm:0.#} км");
@@ -137,24 +124,28 @@ static class FieldReport
                 $"{Money(scenario.Site[plant.Site].PrepCost),10}  {scenario.TieTerminal(plant.Outlet!.Tie).Name,-6}  {plant.Outlet.Length,14:0}  {scenario.Pipes[plant.Outlet.Pipe].Name,6}  {Money(plant.Cost),16}");
         Console.WriteLine();
 
-        var tree = best.Tree;
-        var value = best.Evaluation;
-        var children = tree.Children(out var roots);
-        Console.WriteLine("Сеть сбора");
-        Console.WriteLine("  откуда → куда              длина, м   труба   пик, м³/сут  стоимость, млн ₽  КП на участке");
-        void Print(int node, int depth)
+        void Network(Scenario field, GroupTable table, FieldSolution answer)
         {
-            int to = tree.Parent[node] < 0 ? scenario.SiteStart + best.Sites[-1 - tree.Parent[node]] : tree.Terminal[tree.Parent[node]];
-            double length = scenario.Pairs.Metres(tree.Terminal[node], to);
-            double cost = scenario.Pairs.Works(tree.Terminal[node], to) + scenario.Pipes[value.Pipes[node]].PricePerM * length;
-            string label = new string(' ', depth * 2) + $"{Name(tree.Terminal[node])} → {Name(to)}";
-            var members = Enumerable.Range(0, scenario.Pads).Where(p => (value.Masks[node] & 1 << p) != 0).Select(p => (p + 1).ToString());
-            Console.WriteLine($"  {label,-26} {length,8:0}  {scenario.Pipes[value.Pipes[node]].Name,6}  {groups.Flow(value.Masks[node]).Max(),11:0}  {Money(cost),16}  {string.Join(",", members)}");
-            foreach (int c in children[node]) Print(c, depth + 1);
+            var tree = answer.Tree;
+            var value = answer.Evaluation;
+            var children = tree.Children(out var roots);
+            Console.WriteLine("  откуда → куда              длина, м   труба   пик, м³/сут  стоимость, млн ₽  КП на участке");
+            void Print(int node, int depth)
+            {
+                int to = tree.Parent[node] < 0 ? field.SiteStart + answer.Sites[-1 - tree.Parent[node]] : tree.Terminal[tree.Parent[node]];
+                double length = field.Pairs.Metres(tree.Terminal[node], to);
+                double cost = field.Pairs.Works(tree.Terminal[node], to) + field.Pipes[value.Pipes[node]].PricePerM * length;
+                string label = new string(' ', depth * 2) + $"{field.Terminals[tree.Terminal[node]].Name} → {field.Terminals[to].Name}";
+                var members = Enumerable.Range(0, field.Pads).Where(p => (value.Masks[node] & 1 << p) != 0).Select(p => (p + 1).ToString());
+                Console.WriteLine($"  {label,-26} {length,8:0}  {field.Pipes[value.Pipes[node]].Name,6}  {table.Flow(value.Masks[node]).Max(),11:0}  {Money(cost),16}  {string.Join(",", members)}");
+                foreach (int c in children[node]) Print(c, depth + 1);
+            }
+            for (int k = 0; k < answer.Sites.Length; k++)
+                foreach (int r in roots.Where(r => tree.Parent[r] == -1 - k)) Print(r, 0);
+            Console.WriteLine();
         }
-        for (int k = 0; k < best.Sites.Length; k++)
-            foreach (int r in roots.Where(r => tree.Parent[r] == -1 - k)) Print(r, 0);
-        Console.WriteLine();
+        Console.WriteLine("Сеть сбора");
+        Network(scenario, groups, best);
 
         Console.WriteLine("Сравнение вариантов, млн ₽");
         Console.WriteLine("  вариант                                                          БУОС  установки   нефть    сбор     итог   к полному  время, с");
@@ -168,10 +159,21 @@ static class FieldReport
             Console.WriteLine(line + (double.IsNaN(variant.Seconds) ? "" : $"  {variant.Seconds,8:0.0}"));
         }
 
+        var drawn = (Scenario: scenario, Solution: best);
+        if (outcome.Freed is { Rounds: > 0 } freed)
+        {
+            drawn = (freed.Scenario, freed.Solution);
+            int added = freed.Solution.Tree.Terminal.Count(t => freed.Scenario.Terminals[t].Name.StartsWith("Ш-"));
+            Console.WriteLine();
+            Console.WriteLine($"Сеть после освобождения точек ветвления: {Money(freed.Solution.Total)} млн ₽ ({Signed(freed.Solution.Total / best.Total - 1)}), " +
+                $"сбор {Money(freed.Solution.Evaluation.Cost)}; кругов {freed.Rounds}, новых точек (Ш) в сети {added}. Площадки БУОС и врезки те же.");
+            Network(freed.Scenario, freed.Solver.Groups, freed.Solution);
+        }
+
         if (svg != null)
         {
-            File.WriteAllText(svg, SvgReport.Render(scenario, best));
-            Console.WriteLine();
+            File.WriteAllText(svg, SvgReport.Render(drawn.Scenario, drawn.Solution));
+            if (drawn.Scenario == scenario) Console.WriteLine();
             Console.WriteLine($"Схема сохранена: {svg}");
         }
     }
