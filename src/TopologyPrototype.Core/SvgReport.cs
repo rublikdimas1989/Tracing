@@ -13,8 +13,9 @@ public static class SvgReport
         var text = new StringBuilder();
         string N(double value) => value.ToString("0.#", CultureInfo.InvariantCulture);
         double side = (terrain.Width - 1) * scale, tall = (terrain.Height - 1) * scale;
-        text.AppendLine($"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-20 -20 {N(side + 40)} {N(tall + 90)}\" font-family=\"sans-serif\" font-size=\"13\">");
-        text.AppendLine($"<rect x=\"-20\" y=\"-20\" width=\"{N(side + 40)}\" height=\"{N(tall + 90)}\" fill=\"#ffffff\"/>");
+        text.AppendLine($"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-20 -20 {N(side + 40)} {N(tall + 110)}\" font-family=\"sans-serif\" font-size=\"13\">");
+        text.AppendLine("<style>.map text{paint-order:stroke;stroke:#ffffff;stroke-width:3px;stroke-linejoin:round}</style>");
+        text.AppendLine($"<rect x=\"-20\" y=\"-20\" width=\"{N(side + 40)}\" height=\"{N(tall + 110)}\" fill=\"#ffffff\"/>");
         text.AppendLine($"<rect x=\"0\" y=\"0\" width=\"{N(side)}\" height=\"{N(tall)}\" fill=\"#f4f1e8\" stroke=\"#b8b2a0\"/>");
 
         double low = terrain.Elevation.Min(), high = terrain.Elevation.Max();
@@ -46,6 +47,7 @@ public static class SvgReport
             }));
         }
 
+        text.AppendLine("<g class=\"map\">");
         int root = scenario.SiteStart + outcome.Site;
         if (outcome.Search is { Evaluation.Feasible: true } search)
         {
@@ -77,7 +79,7 @@ public static class SvgReport
                 case TerminalKind.Site:
                     bool chosen = t.Index == root;
                     text.AppendLine($"<rect x=\"{N(x - (chosen ? 9 : 5))}\" y=\"{N(y - (chosen ? 9 : 5))}\" width=\"{(chosen ? 18 : 10)}\" height=\"{(chosen ? 18 : 10)}\" fill=\"{(chosen ? "#e67e22" : "#ffffff")}\" stroke=\"#a04000\" stroke-width=\"{(chosen ? 2.5 : 1.2)}\"/>");
-                    if (chosen) text.AppendLine($"<text x=\"{N(x + 12)}\" y=\"{N(y - 10)}\" font-weight=\"bold\" fill=\"#a04000\">БУОС ({t.Name})</text>");
+                    if (chosen) text.AppendLine($"<text x=\"{N(x + 14)}\" y=\"{N(y - 12)}\" font-weight=\"bold\" fill=\"#a04000\">БУОС ({t.Name})</text>");
                     break;
                 case TerminalKind.Tie:
                     bool taken = outcome.Outlet?.Tie == t.Index - scenario.TieStart;
@@ -86,7 +88,8 @@ public static class SvgReport
             }
         }
 
-        double legend = tall + 24;
+        text.AppendLine("</g>");
+        double legend = tall + 46;
         text.AppendLine($"<g transform=\"translate(0 {N(legend)})\">");
         text.AppendLine("<circle cx=\"8\" cy=\"0\" r=\"6\" fill=\"#1b1b1b\"/><text x=\"20\" y=\"5\">КП</text>");
         text.AppendLine("<circle cx=\"70\" cy=\"0\" r=\"2.2\" fill=\"#8a8a8a\"/><text x=\"80\" y=\"5\">возможный узел</text>");

@@ -188,8 +188,12 @@ void Bench(int seeds)
 
     void Line(string name, IEnumerable<double> shares)
     {
-        var list = shares.ToArray();
-        Console.WriteLine($"  {name + ":",-34} медиана {Signed(Median(list))}, максимум {Signed(list.Max())}, хуже итога в {list.Count(v => v > 1e-9)} из {list.Length}");
+        var all = shares.ToArray();
+        var list = all.Where(double.IsFinite).ToArray();
+        string missing = list.Length < all.Length ? $"; схемы нет в {all.Length - list.Length} из {all.Length}" : "";
+        Console.WriteLine(list.Length == 0
+            ? $"  {name + ":",-34} схемы нет ни в одном сценарии"
+            : $"  {name + ":",-34} медиана {Signed(Median(list))}, максимум {Signed(list.Max())}, хуже итога в {list.Count(v => v > 1e-9)} из {list.Length}{missing}");
     }
 }
 
