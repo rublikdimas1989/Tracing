@@ -1,0 +1,74 @@
+--- a/Placement/FemPlacement.cs	2026-12-07 03:50:36.000000000 +0000
++++ b/Placement/FemPlacement.cs	2026-12-08 03:14:29.525357848 +0000
+@@ -7,7 +7,8 @@
+ internal sealed partial class PlacementSearch
+ {
+     sealed record FemGroup(int[] Members, int Number, string Key);
+-    sealed record FemSite(int Index, int Type, double Angle, int Tie, double Estimate, double Load, double OffsetWork=0);
++    // Gather is the gathering part of Estimate.
++    sealed record FemSite(int Index, int Type, double Angle, int Tie, double Estimate, double Load, double OffsetWork=0, double Gather=0);
+     sealed record FemDesign(FemGroup Group, FemSite Site, GatheringMst.FemNetwork Network, Plant Plant, double Ground)
+     {
+         internal double Cost => Network.Cost + Plant.Type.Price + Ground;
+@@ -108,6 +109,9 @@
+         var evidence=new Dictionary<int,double>();
+         int built=0;
+         var busy=new List<FemDesign>();
++        var treeQuotes=FemTreeEstimates ? new FemTreeQuotes(input,matrix,bands,fee,graph.ReferenceCatalogRate,token) : null;
++        report(treeQuotes!=null ? "МКЭ · предварительная оценка сбора · дерево с общими коллекторами"
++            : "МКЭ · предварительная оценка сбора · отдельная линия от каждой КП");
+ 
+         FemSite[] SitesFor(FemGroup g)
+         {
+@@ -128,6 +132,7 @@
+                 token.ThrowIfCancellationRequested();
+                 double gather=g.Members.Sum(p=>trees[p].Costs[j]);
+                 if(!double.IsFinite(gather))continue;
++                if(treeQuotes?.Gather(g.Key,g.Members,j) is double shared && double.IsFinite(shared))gather=shared;
+                 connectedSites++;
+                 var s=input.Sites[j];
+                 var type=input.Types.Select((t,i)=>(Index:i,Angle:PlacementEarthwork.Angle(s,t),
+@@ -151,7 +156,7 @@
+                         tariffs[(g.Key,t,km)]=rate=pipe?.RatePerM ?? double.PositiveInfinity;
+                     }
+                     double price=type.Price+gather+Math.Max(0,path.Cost-graph.ReferenceCatalogRate*path.Metres)+rate*path.Metres;
+-                    opts.Add(new(j,type.Index,type.Angle.Value,t,price,type.Load));
++                    opts.Add(new(j,type.Index,type.Angle.Value,t,price,type.Load,Gather:gather));
+                 }
+             }
+             if(opts.Count==0)
+@@ -435,7 +440,7 @@
+                     fields.Add(terrain.SeedQuotes(from,arm.Inlet!.RatePerM));
+                 }
+                 double FieldPrice(FemSite s) => fields.Count==0 ? s.Estimate :
+-                    s.Estimate-g.Members.Sum(p=>trees[p].Costs[s.Index])+fields.Sum(f=>f(terrain.Plants[s.Index]));
++                    s.Estimate-s.Gather+fields.Sum(f=>f(terrain.Plants[s.Index]));
+                 // Each receiver has a different stand-alone star estimate. Compare
+                 // site displacements in its own cost field, anchored at the quoted
+                 // outlet of the current layout (including its occupied trench).
+--- a/Placement/FemGathering.cs	2026-12-07 04:00:26.000000000 +0000
++++ b/Placement/FemGathering.cs	2026-12-08 03:14:29.525357848 +0000
+@@ -187,6 +187,23 @@
+                 incumbent = candidate;
+             }
+         }
++        if (FemEstimateStarts)
++        {
++            // The radial start and the pad collector, each walked down by the screening price
++            // of the whole tree before any pipe is fitted.
++            var radial = Enumerable.Range(0,root).ToDictionary(i=>i,_=>root);
++            foreach (var seed in new[]{radial,spine})
++            {
++                if (seed == null) continue;
++                var planned = EstimateDescent(seed);
++                if (settled.Contains(Key(planned))) continue;
++                progress("сеть с общими коллекторами по предварительной оценке · гидравлика и стоимость");
++                var candidate = Relax(planned, Fit(planned));
++                if (!candidate.BetterThan(incumbent)) continue;
++                if (candidate.Ready!=null) log($"сеть по предварительной оценке · трассы {candidate.Price/1e6:N2} млн ₽");
++                incumbent = candidate;
++            }
++        }
+         if (incumbent.Ready==null)
+             FemFailure=incumbent.Missing+incumbent.Conflicts==0 ? OutletFailure ?? "нет допустимого выпуска" :
+                 $"КП без допустимого подвода {incumbent.Missing}, конфликтов геометрии ветвей {incumbent.Conflicts}";

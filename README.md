@@ -436,6 +436,17 @@ dotnet run -c Release --project src/TopologyPrototype.Cli -- bench --pads 30 --s
 | `WeightedSteiner.Equilibrium` | `FemElements.Equilibrium` (та же точка равновесия; числа не сверялись) |
 | `WeightedSteiner.Build` | `FemPlacement` и `FemGathering` (та же идея, порядок действий другой) |
 
+## Правки для RouteWeb
+
+В папке `routeweb-patch` лежат правки расчёта «МКЭ» для сервера RouteWeb, которые не сдвигают заданные площадки
+БУОС и узлы: оценка сбора для групп КП и площадок по дереву с общими коллекторами вместо отдельной линии от
+каждой КП и два дополнительных старта поиска топологии. Это три новых файла и разница для двух существующих;
+архив — `routeweb-patch/routeweb-fem-patch.zip`, порядок внесения, выключатели и ограничения —
+в `routeweb-patch/FEM_PATCH_README.md`.
+
+Проверена только сборка RouteWeb с правками и форма оценочного дерева на случайных полях. Расчёт RouteWeb с
+правками не запускался: данных для него здесь нет. К проектам этого решения папка не подключена.
+
 ## Структура
 
 ```
@@ -445,4 +456,5 @@ src/TopologyPrototype.Cli    команды run и bench
 tests/TopologyPrototype.Tests
 docs/example-seed-1.svg      пример карты, 10 КП
 docs/example-20-pads.svg     пример карты, 20 КП, после освобождения точек ветвления (точки Ш)
+routeweb-patch/              правки расчёта «МКЭ» для RouteWeb (файлы, разница, архив)
 ```
